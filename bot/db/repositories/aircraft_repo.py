@@ -18,6 +18,12 @@ class AircraftRepository:
             Aircraft(
                 user_id=user_id,
                 reg_number=item.reg_number,
+                callsign=item.callsign,
+                flight_iata=item.flight_iata,
+                flight_icao=item.flight_icao,
+                speed_kmh=item.speed_kmh,
+                course_deg=item.course_deg,
+                distance_km=item.distance_km,
                 flag=item.flag,
                 type_plane=item.type_plane,
                 latitude=item.latitude,

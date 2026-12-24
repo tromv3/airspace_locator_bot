@@ -45,7 +45,8 @@ async def test_get_flights_parses_states_and_converts_altitude(client):
 
     assert len(aircraft) == 1
     plane = aircraft[0]
-    assert plane.reg_number == "RA-1"
+    assert plane.reg_number is None
+    assert plane.callsign == "RA-1"
     assert plane.flag == "Russia"
     assert plane.type_plane is None
     assert plane.latitude == 55.5
@@ -96,9 +97,7 @@ async def test_get_flights_handles_no_states(client):
 
 @respx.mock
 async def test_get_flights_raises_on_http_error_status(client):
-    respx.get("https://opensky-network.org/api/states/all").mock(
-        return_value=httpx.Response(429)
-    )
+    respx.get("https://opensky-network.org/api/states/all").mock(return_value=httpx.Response(429))
 
     with pytest.raises(OpenSkyError):
         await client.get_flights(BBOX)
@@ -110,5 +109,14 @@ async def test_get_flights_raises_on_network_error(client):
         side_effect=httpx.ConnectError("boom")
     )
 
+    with pytest.raises(OpenSkyError):
+        await client.get_flights(BBOX)
+
+
+@respx.mock
+async def test_invalid_json_raises_domain_error(client):
+    respx.get("https://opensky-network.org/api/states/all").mock(
+        return_value=httpx.Response(200, content=b"bad json")
+    )
     with pytest.raises(OpenSkyError):
         await client.get_flights(BBOX)

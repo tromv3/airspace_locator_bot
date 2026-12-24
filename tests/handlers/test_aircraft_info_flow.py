@@ -68,7 +68,7 @@ async def _seed_two_aircraft(session) -> None:
                 latitude=3.0,
                 longitude=4.0,
                 alt=5000,
-                source="opensky",
+                source="airlabs",
             ),
         ],
     )

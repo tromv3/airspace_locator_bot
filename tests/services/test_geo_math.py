@@ -27,3 +27,26 @@ def test_bbox_corners_are_ordered(lat, lon):
 
     assert bbox.min_lat < bbox.max_lat
     assert bbox.min_lon < bbox.max_lon
+
+
+@pytest.mark.parametrize("lat,lon", [(0, 0), (55, 37), (0, 179.8), (89, 0)])
+def test_bbox_covers_geodesic_circle(lat, lon):
+    from geopy.distance import geodesic
+
+    bbox = bbox_from_point(lat, lon, 500)
+    for bearing in range(0, 360, 5):
+        point = geodesic(kilometers=500).destination((lat, lon), bearing)
+        assert any(
+            part.min_lat <= point.latitude <= part.max_lat
+            and part.min_lon <= point.longitude <= part.max_lon
+            for part in bbox.parts()
+        )
+
+
+def test_radius_excludes_bbox_corners():
+    from bot.services.geo_math import within_radius
+
+    assert within_radius(0, 0, 0.8, 0, 100)
+    assert not within_radius(0, 0, 0.8, 0.8, 100)
+    assert within_radius(0, 179.8, 0, -179.8, 100)
+    assert not within_radius(0, 0, None, 0, 100)

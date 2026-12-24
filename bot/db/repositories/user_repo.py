@@ -1,8 +1,9 @@
 import datetime
 
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.db.models import User
+from bot.db.models import Aircraft, User
 from bot.services.geo_math import BBox
 
 
@@ -27,6 +28,11 @@ class UserRepository:
 
     async def set_location(self, user_id: int, lat: float, lon: float) -> None:
         user = await self.get(user_id)
+        if (user.location_lat, user.location_lon) != (lat, lon):
+            await self._session.execute(delete(Aircraft).where(Aircraft.user_id == user_id))
+            user.bbox_min_lat = user.bbox_min_lon = None
+            user.bbox_max_lat = user.bbox_max_lon = None
+            user.last_req = None
         user.location_lat = lat
         user.location_lon = lon
 

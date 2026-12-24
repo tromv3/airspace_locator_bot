@@ -21,9 +21,9 @@ def setup_routers() -> Router:
         cancel,
         history,
         set_location,
+        aircraft_info,
         get_aircraft,
         draw,
-        aircraft_info,
         fallback,
     )
     for module in modules:

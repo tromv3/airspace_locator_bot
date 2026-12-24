@@ -1,3 +1,5 @@
+from html import escape
+
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
@@ -16,5 +18,5 @@ async def bot_start(message: Message, session: AsyncSession) -> None:
         part for part in (message.from_user.first_name, message.from_user.last_name) if part
     )
     user = await UserRepository(session).get_or_create(message.from_user.id, full_name)
-    await message.answer(f"Привет, {user.name}!", reply_markup=main_menu_keyboard())
+    await message.answer(f"Привет, {escape(str(user.name))}!", reply_markup=main_menu_keyboard())
     await HistoryRepository(session).add(message.from_user.id, "Запустить бота")

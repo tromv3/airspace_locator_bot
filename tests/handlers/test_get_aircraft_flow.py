@@ -91,8 +91,8 @@ def _one_aircraft(source="airlabs", **overrides) -> list[AircraftInfo]:
         "reg_number": "RA-1",
         "flag": "RU",
         "type_plane": "A320",
-        "latitude": 1.0,
-        "longitude": 2.0,
+        "latitude": 55.75,
+        "longitude": 37.62,
         "alt": 1000,
         "source": source,
     }
@@ -151,9 +151,7 @@ async def test_get_air_rejects_out_of_range_distance(session, state):
     await state.set_state(GetAircraftStates.dist)
     message = _FakeMessage(text="50")
 
-    await get_aircraft.get_air(
-        message, state, session, _FakeAirLabsClient(), _FakeOpenSkyClient()
-    )
+    await get_aircraft.get_air(message, state, session, _FakeAirLabsClient(), _FakeOpenSkyClient())
 
     assert message.answers[0][0] == get_aircraft._DISTANCE_HINT
     assert await state.get_state() == GetAircraftStates.dist
@@ -262,21 +260,21 @@ async def test_filters_menu_alt_computes_bands_once(session, state):
     await get_aircraft.filters_menu(callback, state, session)
 
     data = await state.get_data()
-    assert data["alt_bands"] == [[1000, 2000], [2000, 3000], [3000, 4000], [4000, 5000]]
+    assert data["alt_bands"] == [[1000, 2000], [2001, 3001], [3002, 4002], [4003, 5000]]
 
 
 async def test_filters_alt_select_toggle_sets_and_clears_range(session, state):
     await _with_user_and_location(session)
     await _seed_aircraft(session)
     await state.set_state(GetAircraftStates.filters)
-    await state.update_data(alt_bands=[[1000, 2000], [2000, 3000], [3000, 4000], [4000, 5000]])
+    await state.update_data(alt_bands=[[1000, 2000], [2001, 3001], [3002, 4002], [4003, 5000]])
     message = _FakeMessage()
     select = _FakeCallbackQuery("af:alt:band:3", message)
 
     await get_aircraft.filters_alt_select(select, state)
 
     data = await state.get_data()
-    assert (data["alt_min"], data["alt_max"], data["alt_selected"]) == (4000, 5000, 3)
+    assert (data["alt_min"], data["alt_max"], data["alt_selected"]) == (4003, 5000, 3)
 
     deselect = _FakeCallbackQuery("af:alt:band:3", message)
     await get_aircraft.filters_alt_select(deselect, state)
@@ -389,3 +387,54 @@ async def test_filters_done_clears_state_and_shows_main_menu(session, state):
 
     assert await state.get_state() is None
     assert message.answers[-1][1] is not None
+
+
+async def test_search_excludes_aircraft_outside_radius(session, state):
+    await _with_user_and_location(session)
+    message = _FakeMessage(text="100")
+    client = _FakeAirLabsClient(aircraft=_one_aircraft() + _one_aircraft(latitude=0, longitude=0))
+    await get_aircraft.get_air(message, state, session, client, _FakeOpenSkyClient())
+    assert await AircraftRepository(session).count_for_user(USER_ID) == 1
+
+
+async def test_location_change_invalidates_previous_results(session):
+    await _with_user_and_location(session)
+    await _seed_aircraft(session)
+    repo = UserRepository(session)
+    await repo.set_search_area(USER_ID, get_aircraft.bbox_from_point(55.75, 37.62, 200), 200)
+    await repo.set_location(USER_ID, 50, 30)
+    user = await repo.get(USER_ID)
+    assert user.bbox_min_lat is None
+    assert user.last_req is None
+    assert user.last_distance_km == 200
+    assert await AircraftRepository(session).count_for_user(USER_ID) == 0
+
+
+async def test_altitude_bands_cover_small_range_without_overlap(session):
+    await _with_user_and_location(session)
+    await AircraftRepository(session).replace_all(
+        USER_ID, _one_aircraft(alt=1000) + _one_aircraft(alt=1002)
+    )
+    assert await get_aircraft._compute_alt_bands(session, USER_ID) == [
+        [1000, 1000],
+        [1001, 1001],
+        [1002, 1002],
+    ]
+
+
+async def test_nearby_button_shows_and_stores_nearest_first(session, state):
+    await _with_user_and_location(session)
+    farther = _one_aircraft(reg_number="FAR", latitude=55.9)
+    closest = _one_aircraft(reg_number="CLOSE")
+    outside = _one_aircraft(reg_number="OUTSIDE", latitude=56.1)
+    client = _FakeAirLabsClient(aircraft=farther + closest + outside)
+    message = _FakeMessage(text=get_aircraft.NEARBY_BUTTON)
+
+    await get_aircraft.nearby_aircraft(message, state, session, client, _FakeOpenSkyClient())
+
+    aircraft = await AircraftRepository(session).list_for_user(USER_ID)
+    assert [item.reg_number for item in aircraft] == ["CLOSE", "FAR"]
+    assert aircraft[0].distance_km == 0
+    result = message.answers[-1][0]
+    assert "25 км" in result
+    assert result.index("CLOSE") < result.index("FAR")

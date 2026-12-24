@@ -1,3 +1,5 @@
+from html import escape
+
 from aiogram import F, Router
 from aiogram.types import BufferedInputFile, Message
 from loguru import logger
@@ -46,5 +48,7 @@ async def draw(message: Message, session: AsyncSession) -> None:
         return
 
     await message.answer_photo(BufferedInputFile(png_bytes, filename="map.png"))
-    await message.answer(f"{user.name}, что дальше?", reply_markup=main_menu_keyboard())
+    await message.answer(
+        f"{escape(str(user.name))}, что дальше?", reply_markup=main_menu_keyboard()
+    )
     await HistoryRepository(session).add(message.from_user.id, "Отрисовать полученные данные")

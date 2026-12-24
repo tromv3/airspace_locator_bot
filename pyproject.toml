@@ -1,6 +1,6 @@
 [project]
 name = "airspace-locator-bot"
-version = "0.2.0"
+version = "0.3.0"
 description = "Telegram bot for locating nearby aircraft in real time"
 requires-python = ">=3.12"
 dependencies = [

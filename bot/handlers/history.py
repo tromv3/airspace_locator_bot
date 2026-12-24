@@ -1,3 +1,5 @@
+from html import escape
+
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
@@ -16,7 +18,7 @@ async def bot_history(message: Message, session: AsyncSession) -> None:
     await message.answer("Выполненные Вами запросы:")
     chunk = ""
     for record in records:
-        chunk += f"{record.date.strftime('%d-%m-%Y %H:%M:%S')} | {record.command}\n"
+        chunk += f"{record.date.strftime('%d-%m-%Y %H:%M:%S')} | {escape(str(record.command))}\n"
         chunk += "-" * 10 + "\n"
         if len(chunk) + 100 > _MESSAGE_CHUNK_LIMIT:
             await message.answer(chunk)

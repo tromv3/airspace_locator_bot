@@ -82,3 +82,65 @@ async def test_get_flights_raises_on_network_error(client):
 
     with pytest.raises(AirLabsError):
         await client.get_flights(BBOX)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200, content=b"not json"),
+        httpx.Response(200, json={"response": {"bad": True}}),
+        httpx.Response(200, json={"response": [{"lat": "bad"}]}),
+    ],
+)
+@respx.mock
+async def test_malformed_response_raises_domain_error(client, response):
+    respx.get("https://airlabs.co/api/v9/flights").mock(return_value=response)
+    with pytest.raises(AirLabsError):
+        await client.get_flights(BBOX)
+
+
+@respx.mock
+async def test_error_redacts_key(client):
+    respx.get("https://airlabs.co/api/v9/flights").mock(
+        return_value=httpx.Response(200, json={"error": {"message": "invalid test-key"}})
+    )
+    with pytest.raises(AirLabsError) as exc:
+        await client.get_flights(BBOX)
+    assert "test-key" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("query", "field", "value"),
+    [
+        ({"reg_number": "F-GKXY"}, "reg_number", "F-GKXY"),
+        ({"flight_code": "AF123"}, "flight_iata", "AF123"),
+        ({"flight_code": "AFR123"}, "flight_icao", "AFR123"),
+    ],
+)
+@respx.mock
+async def test_lookup_requests_filtered_live_flights(client, query, field, value):
+    route = respx.get("https://airlabs.co/api/v9/flights").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "response": [
+                    {
+                        "alt": 3048,
+                        "flight_iata": "AF123",
+                        "flight_icao": "AFR123",
+                        "speed": 800,
+                        "dir": 0,
+                    }
+                ]
+            },
+        )
+    )
+    (aircraft,) = await client.find_flights(**query)
+    params = route.calls.last.request.url.params
+    assert params[field] == value
+    assert "bbox" not in params
+    assert aircraft.alt == 10000
+    assert aircraft.speed_kmh == 800
+    assert aircraft.course_deg == 0
+    assert aircraft.flight_icao == "AFR123"
+    assert aircraft.callsign is None

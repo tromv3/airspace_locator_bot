@@ -34,20 +34,28 @@ class DadataClient:
             response = await self._client.post(CLEAN_ADDRESS_URL, json=[address], headers=headers)
             response.raise_for_status()
             payload = response.json()
-        except httpx.HTTPError as error:
-            raise GeocodingError(f"DaData request failed: {error}") from error
+        except (httpx.HTTPError, ValueError) as error:
+            raise GeocodingError(f"DaData request failed: {type(error).__name__}") from error
 
-        if not payload:
+        if not isinstance(payload, list) or not payload or not isinstance(payload[0], dict):
             raise GeocodingError("DaData returned an empty response")
 
         item = payload[0]
         lat = item.get("geo_lat")
         lon = item.get("geo_lon")
-        return GeocodeResult(
-            lat=float(lat) if lat is not None else None,
-            lon=float(lon) if lon is not None else None,
-            result=item.get("result"),
-        )
+        try:
+            result = GeocodeResult(
+                lat=float(lat) if lat is not None else None,
+                lon=float(lon) if lon is not None else None,
+                result=item.get("result"),
+            )
+        except (ValueError, TypeError) as error:
+            raise GeocodingError("Invalid coordinates") from error
+        if result.lat is not None and not -90 <= result.lat <= 90:
+            raise GeocodingError("Invalid latitude")
+        if result.lon is not None and not -180 <= result.lon <= 180:
+            raise GeocodingError("Invalid longitude")
+        return result
 
     async def aclose(self) -> None:
         await self._client.aclose()

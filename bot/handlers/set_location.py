@@ -1,3 +1,5 @@
+from html import escape
+
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, ReplyKeyboardRemove
@@ -108,8 +110,8 @@ async def _save_location(
     await repo.set_location(message.from_user.id, lat, lon)
     await state.clear()
 
-    text = f"{user.name}, Ваше местоположение записано!"
+    text = f"{escape(str(user.name))}, Ваше местоположение записано!"
     if extra:
-        text += f"\n{extra}"
+        text += f"\n{escape(str(extra))}"
     await message.answer(text, reply_markup=main_menu_keyboard())
     await HistoryRepository(session).add(message.from_user.id, f"Новые координаты: {lat}, {lon}")

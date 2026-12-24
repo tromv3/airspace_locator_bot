@@ -10,6 +10,7 @@ from bot.services.geo_math import BBox
 
 MAP_WIDTH = 1000
 MAP_HEIGHT = 750
+_MERCATOR_MAX_LAT = 85.05112878
 
 USER_MARKER_COLOR = "green"
 USER_MARKER_WIDTH = 12
@@ -51,7 +52,10 @@ def _render_map_sync(
     aircraft: list[AircraftPoint],
     bbox: BBox,
 ) -> bytes:
+    if abs(user_lat) > _MERCATOR_MAX_LAT:
+        raise ValueError("Location is outside the Web Mercator map")
     static_map = StaticMap(MAP_WIDTH, MAP_HEIGHT, headers={"User-Agent": TILE_USER_AGENT})
+    aircraft = [point for point in aircraft if abs(point.lat) <= _MERCATOR_MAX_LAT]
 
     # Only markers (aircraft + user) drive the automatic zoom/center, not the
     # search-radius outline below - otherwise a wide search radius always
@@ -86,8 +90,12 @@ def _to_px(static_map: StaticMap, lon: float, lat: float) -> tuple[float, float]
 
 
 def _draw_bbox_outline(draw: ImageDraw.ImageDraw, static_map: StaticMap, bbox: BBox) -> None:
-    points = [_to_px(static_map, lon, lat) for lon, lat in _bbox_outline(bbox)]
-    draw.line(points, fill=BBOX_LINE_COLOR, width=BBOX_LINE_WIDTH)
+    for part in bbox.parts():
+        points = [
+            _to_px(static_map, lon, max(-_MERCATOR_MAX_LAT, min(_MERCATOR_MAX_LAT, lat)))
+            for lon, lat in _bbox_outline(part)
+        ]
+        draw.line(points, fill=BBOX_LINE_COLOR, width=BBOX_LINE_WIDTH)
 
 
 def _draw_label(

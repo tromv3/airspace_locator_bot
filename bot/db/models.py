@@ -39,11 +39,18 @@ class User(Base):
 
 class Aircraft(Base):
     __tablename__ = "aircraft"
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
 
     reg_number: Mapped[str | None] = mapped_column(default=None)
+    callsign: Mapped[str | None] = mapped_column(default=None)
+    flight_iata: Mapped[str | None] = mapped_column(default=None)
+    flight_icao: Mapped[str | None] = mapped_column(default=None)
+    speed_kmh: Mapped[float | None] = mapped_column(default=None)
+    course_deg: Mapped[float | None] = mapped_column(default=None)
+    distance_km: Mapped[float | None] = mapped_column(default=None)
     flag: Mapped[str | None] = mapped_column(default=None)
     type_plane: Mapped[str | None] = mapped_column(default=None)
     latitude: Mapped[float | None] = mapped_column(default=None)
@@ -58,7 +65,7 @@ class History(Base):
     __tablename__ = "history"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
 
     command: Mapped[str | None] = mapped_column(default=None)
     date: Mapped[datetime.datetime] = mapped_column(server_default=func.now())

@@ -1,3 +1,6 @@
+from dataclasses import replace
+from html import escape
+
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
@@ -15,9 +18,9 @@ from bot.keyboards.inline import (
     filters_main_keyboard,
     filters_type_keyboard,
 )
-from bot.keyboards.reply import main_menu_keyboard
+from bot.keyboards.reply import NEARBY_BUTTON, main_menu_keyboard
 from bot.services.airlabs_client import AirLabsClient, AirLabsError
-from bot.services.geo_math import BBox, bbox_from_point
+from bot.services.geo_math import BBox, bbox_from_point, distance_to_point
 from bot.services.map_renderer import AircraftPoint, render_map
 from bot.services.opensky_client import OpenSkyClient, OpenSkyError
 from bot.states.get_aircraft import GetAircraftStates
@@ -44,10 +47,12 @@ async def get_dist(message: Message, state: FSMContext, session: AsyncSession) -
         return
 
     await state.set_state(GetAircraftStates.dist)
-    await message.answer(
+    prompt = await message.answer(
         "Введите радиус поиска (от 100 до 500 км) или выберите вариант:",
         reply_markup=distance_presets_keyboard(),
     )
+    if prompt is not None:
+        await state.update_data(active_message=(prompt.chat.id, prompt.message_id))
     await HistoryRepository(session).add(message.from_user.id, "Получить данные о воздушных судах")
 
 
@@ -69,10 +74,10 @@ async def repeat_last_search(
         await message.answer(_NO_PRIOR_SEARCH_HINT, reply_markup=main_menu_keyboard())
         return
 
-    await HistoryRepository(session).add(message.from_user.id, "Повторить последний поиск")
     await _fetch_and_show(
         message, state, session, airlabs_client, opensky_client, user.last_distance_km
     )
+    await HistoryRepository(session).add(message.from_user.id, "Повторить последний поиск")
 
 
 @router.message(GetAircraftStates.dist, IsDigit(True))
@@ -83,7 +88,11 @@ async def get_air(
     airlabs_client: AirLabsClient,
     opensky_client: OpenSkyClient,
 ) -> None:
-    distance = int(message.text)
+    try:
+        distance = int(message.text)
+    except ValueError:
+        await message.answer(_DISTANCE_HINT)
+        return
     if not (_MIN_DISTANCE_KM <= distance <= _MAX_DISTANCE_KM):
         await message.answer(_DISTANCE_HINT)
         return
@@ -99,7 +108,14 @@ async def get_air_preset(
     airlabs_client: AirLabsClient,
     opensky_client: OpenSkyClient,
 ) -> None:
-    distance = int(callback.data.split(":")[2])
+    try:
+        distance = int(callback.data.split(":")[2])
+    except ValueError:
+        await callback.answer(_DISTANCE_HINT, show_alert=True)
+        return
+    if not _MIN_DISTANCE_KM <= distance <= _MAX_DISTANCE_KM:
+        await callback.answer(_DISTANCE_HINT, show_alert=True)
+        return
     await _fetch_and_show(callback, state, session, airlabs_client, opensky_client, distance)
     await callback.answer()
 
@@ -107,6 +123,21 @@ async def get_air_preset(
 @router.message(GetAircraftStates.dist, IsDigit(False))
 async def dist_incorrect(message: Message) -> None:
     await message.answer(_DISTANCE_HINT)
+
+
+@router.message(F.text == NEARBY_BUTTON)
+async def nearby_aircraft(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    airlabs_client: AirLabsClient,
+    opensky_client: OpenSkyClient,
+) -> None:
+    user = await UserRepository(session).get(message.from_user.id)
+    if user.location_lat is None or user.location_lon is None:
+        await message.answer("Сначала укажите местоположение.", reply_markup=main_menu_keyboard())
+        return
+    await _fetch_and_show(message, state, session, airlabs_client, opensky_client, 25)
 
 
 async def _fetch_and_show(
@@ -130,24 +161,36 @@ async def _fetch_and_show(
 
     note = ""
     try:
-        aircraft = await airlabs_client.get_flights(bbox)
-    except AirLabsError as error:
-        logger.error(f"AirLabs request failed: {error}")
+        aircraft = [
+            item for part in bbox.parts() for item in await airlabs_client.get_flights(part)
+        ]
+    except AirLabsError:
+        logger.error("AirLabs request failed")
         try:
-            aircraft = await opensky_client.get_flights(bbox)
+            aircraft = [
+                item for part in bbox.parts() for item in await opensky_client.get_flights(part)
+            ]
             note = "\n(данные от OpenSky, тип судна может быть недоступен)"
         except OpenSkyError as fallback_error:
             logger.error(f"OpenSky fallback failed: {fallback_error}")
             text = "Не удалось получить данные о воздушных судах. Попробуйте позже."
             if is_callback:
-                await message.edit_text(text)
+                await message.edit_text(text, reply_markup=distance_presets_keyboard())
             else:
                 await message.answer(text)
             return
 
     await user_repo.set_search_area(user_id, bbox, distance)
     aircraft_repo = AircraftRepository(session)
-    await aircraft_repo.replace_all(user_id, aircraft)
+    nearby = []
+    for item in dict.fromkeys(aircraft):
+        distance_km = distance_to_point(
+            user.location_lat, user.location_lon, item.latitude, item.longitude
+        )
+        if distance_km is not None and distance_km <= distance:
+            nearby.append(replace(item, distance_km=distance_km))
+    nearby.sort(key=lambda item: item.distance_km)
+    await aircraft_repo.replace_all(user_id, nearby)
     count = await aircraft_repo.count_for_user(user_id)
 
     await state.set_state(GetAircraftStates.filters)
@@ -155,17 +198,30 @@ async def _fetch_and_show(
         types=[], flags=[], alt_min=None, alt_max=None, alt_bands=None, alt_selected=None
     )
 
-    text = f"Всего найдено {count} воздушных судов.{note}\nВыберите действие."
+    text = f"В радиусе {distance} км найдено {count} воздушных судов.{note}"
+    if getattr(message, "text", None) == NEARBY_BUTTON and nearby:
+        text += "\n\n<b>Ближайшие борта</b>"
+        for item in nearby[:3]:
+            label = item.flight_iata or item.flight_icao or item.reg_number or item.callsign
+            text += f"\n{escape(label or item.type_plane or 'Борт')} · {item.distance_km:.1f} км"
+    text += "\nВыберите действие."
     if is_callback:
         await message.edit_text(text, reply_markup=filters_main_keyboard(has_filters=False))
+        result_message = message
     else:
-        await message.answer(text, reply_markup=filters_main_keyboard(has_filters=False))
+        result_message = await message.answer(
+            text, reply_markup=filters_main_keyboard(has_filters=False)
+        )
+    if getattr(result_message, "chat", None) is not None:
+        await state.update_data(active_message=(result_message.chat.id, result_message.message_id))
     await HistoryRepository(session).add(user_id, f"Всего найдено {count} воздушных судов")
 
 
 def _has_filters(data: dict) -> bool:
     return bool(
-        data.get("types") or data.get("flags") or data.get("alt_min") is not None
+        data.get("types")
+        or data.get("flags")
+        or data.get("alt_min") is not None
         or data.get("alt_max") is not None
     )
 
@@ -174,20 +230,14 @@ async def _compute_alt_bands(session: AsyncSession, user_id: int) -> list[list[i
     aircraft = await AircraftRepository(session).list_for_user(user_id)
     altitudes = [item.alt for item in aircraft if item.alt is not None]
     if not altitudes:
-        return [[0, 0]]
+        return []
 
     alt_min, alt_max = min(altitudes), max(altitudes)
     if alt_min == alt_max:
         return [[alt_min, alt_max]]
 
-    step = max(1, (alt_max - alt_min) // _ALT_BAND_COUNT)
-    bands = []
-    start = alt_min
-    for i in range(_ALT_BAND_COUNT):
-        end = alt_max if i == _ALT_BAND_COUNT - 1 else start + step
-        bands.append([start, end])
-        start = end
-    return bands
+    step = max(1, (alt_max - alt_min + _ALT_BAND_COUNT) // _ALT_BAND_COUNT)
+    return [[start, min(start + step - 1, alt_max)] for start in range(alt_min, alt_max + 1, step)]
 
 
 @router.callback_query(GetAircraftStates.filters, F.data.startswith("af:menu:"))
@@ -230,7 +280,7 @@ async def filters_alt_select(callback: CallbackQuery, state: FSMContext) -> None
     index = int(callback.data.split(":")[3])
     data = await state.get_data()
     bands = data.get("alt_bands") or []
-    if index >= len(bands):
+    if not 0 <= index < len(bands):
         await callback.answer()
         return
 
@@ -270,9 +320,7 @@ async def filters_type_toggle(
     await state.update_data(types=sorted(selected))
 
     options = sorted(await AircraftRepository(session).distinct_types(callback.from_user.id))
-    await callback.message.edit_reply_markup(
-        reply_markup=filters_type_keyboard(options, selected)
-    )
+    await callback.message.edit_reply_markup(reply_markup=filters_type_keyboard(options, selected))
     await callback.answer()
 
 
@@ -301,9 +349,7 @@ async def filters_flag_toggle(
 
     raw_flags = await AircraftRepository(session).distinct_flags(callback.from_user.id)
     options = sorted({flag.upper() for flag in raw_flags})
-    await callback.message.edit_reply_markup(
-        reply_markup=filters_flag_keyboard(options, selected)
-    )
+    await callback.message.edit_reply_markup(reply_markup=filters_flag_keyboard(options, selected))
     await callback.answer()
 
 
@@ -320,9 +366,7 @@ async def filters_flag_clear(
 
 @router.callback_query(GetAircraftStates.filters, F.data == "af:reset")
 async def filters_reset(callback: CallbackQuery, state: FSMContext) -> None:
-    await state.update_data(
-        types=[], flags=[], alt_min=None, alt_max=None, alt_selected=None
-    )
+    await state.update_data(types=[], flags=[], alt_min=None, alt_max=None, alt_selected=None)
     await callback.message.edit_text(
         "Выберите действие.", reply_markup=filters_main_keyboard(has_filters=False)
     )
@@ -348,16 +392,23 @@ async def filters_show(callback: CallbackQuery, state: FSMContext, session: Asyn
     chunk = ""
     for index, item in enumerate(aircraft, start=1):
         chunk += f"<b>№{index}</b>\n"
+        if item.distance_km is not None:
+            chunk += f"Расстояние: {item.distance_km:.1f} км\n"
+        flight = item.flight_iata or item.flight_icao
+        if flight:
+            chunk += f"Рейс: {escape(flight)}\n"
         if item.reg_number is not None:
-            chunk += f"Рег. номер: {item.reg_number}\n"
+            chunk += f"Рег. номер: {escape(item.reg_number)}\n"
+        if item.callsign:
+            chunk += f"Позывной: {escape(item.callsign)}\n"
         if item.flag is not None:
-            chunk += f"Страна: {item.flag}\n"
+            chunk += f"Страна: {escape(item.flag)}\n"
         if item.type_plane is not None:
-            chunk += f"Тип: {item.type_plane}\n"
+            chunk += f"Тип: {escape(item.type_plane)}\n"
         if item.latitude is not None and item.longitude is not None:
             chunk += f"Широта: {item.latitude} | Долгота: {item.longitude}\n"
         if item.alt is not None:
-            chunk += f"Высота: {item.alt}\n"
+            chunk += f"Высота: {round(item.alt * 0.3048)} м / {item.alt} ft\n"
         chunk += "-" * 10 + "\n"
         if len(chunk) + 100 > 4000:
             await callback.message.answer(chunk)

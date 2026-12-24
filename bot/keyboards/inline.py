@@ -71,17 +71,23 @@ def filters_flag_keyboard(options: list[str], selected: set[str]) -> InlineKeybo
 
 
 def aircraft_picker_keyboard(aircraft: list[Aircraft], page: int) -> InlineKeyboardMarkup:
+    total_pages = -(-len(aircraft) // PICKER_PAGE_SIZE) or 1
+    page = max(0, min(page, total_pages - 1))
     start = page * PICKER_PAGE_SIZE
     page_items = aircraft[start : start + PICKER_PAGE_SIZE]
 
     builder = InlineKeyboardBuilder()
     for item in page_items:
         builder.button(
-            text=item.reg_number or f"ID {item.id}", callback_data=f"pi:select:{item.id}"
+            text=item.flight_iata
+            or item.flight_icao
+            or item.reg_number
+            or item.callsign
+            or f"ID {item.id}",
+            callback_data=f"pi:select:{item.id}",
         )
     builder.adjust(2)
 
-    total_pages = -(-len(aircraft) // PICKER_PAGE_SIZE) or 1
     if total_pages > 1:
         nav_builder = InlineKeyboardBuilder()
         if page > 0:

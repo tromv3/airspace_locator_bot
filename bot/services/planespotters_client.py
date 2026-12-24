@@ -15,15 +15,17 @@ class PlanespottersClient:
             response = await self._client.get(reg_number)
             response.raise_for_status()
             payload = response.json()
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError):
             return None
 
+        if not isinstance(payload, dict):
+            return None
         photos = payload.get("photos") or []
-        if not photos:
+        if not isinstance(photos, list) or not photos or not isinstance(photos[0], dict):
             return None
 
         thumbnail = photos[0].get("thumbnail_large") or photos[0].get("thumbnail")
-        return thumbnail.get("src") if thumbnail else None
+        return thumbnail.get("src") if isinstance(thumbnail, dict) else None
 
     async def aclose(self) -> None:
         await self._client.aclose()
